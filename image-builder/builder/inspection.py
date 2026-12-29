@@ -759,8 +759,11 @@ def check_first_boot(root: Path, report: dict) -> str:
         require(not steps.exists(), "deferred-steps is written for a first boot that does not read it")
         contract = "no deferred-steps contract"
     owner = "omarchy-provision-owner.service"
+    wants = root / "etc/systemd/system/multi-user.target.wants"
     for unit in ("omarchy-mac-first-boot.service", owner):
-        require((root / "etc/systemd/system/multi-user.target.wants" / unit).is_symlink(), f"{unit} is not enabled")
+        require((wants / unit).is_symlink(), f"{unit} is not enabled")
+    require(os.readlink(wants / owner) == f"/etc/systemd/system/{owner}",
+            f"{owner} does not have the builder's enable link")
     # stage_owner_provisioning copies the unit into /etc. A wants link can
     # survive a missing or stale copy, which no package owns there.
     require(limine.regular(root / "etc/systemd/system" / owner)
@@ -768,8 +771,7 @@ def check_first_boot(root: Path, report: dict) -> str:
             f"{owner} differs from the runtime's owner setup unit")
     queue = state / "image/deferred-steps"
     if (root / "usr/bin/omarchy-provision-hardware").exists():
-        require(queue.is_file() and (root / "etc/systemd/system/multi-user.target.wants/"
-                                     "omarchy-provision-hardware.service").is_symlink(),
+        require(queue.is_file() and (wants / "omarchy-provision-hardware.service").is_symlink(),
                 "the runtime defers hardware setup but first boot has no queue to run")
         require(UNSIGNED_REPOSITORY_STEP not in queue.read_text().splitlines(),
                 f"first boot would run {UNSIGNED_REPOSITORY_STEP}, which adds the unsigned [omarchy-aarch64]")
