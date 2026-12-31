@@ -120,7 +120,9 @@ Each catalog pins its own engine, so an engine in `Engine/source-lock.json` or i
   python3 scripts/catalog_release.py show-channels
   ```
 
-  Add `--board apple,j316c` for the 16-inch M1 Max MacBook Pro's image name and payload digest on each channel. A channel that omits that Mac reports `not listed`. To compare saved `catalog-<channel>.signed.json` files offline, add `--host scratch:DIR`. The command verifies all three signatures and channel names before printing any rows.
+  Add `--board apple,j316c` for the 16-inch M1 Max MacBook Pro's image name and payload digest on each channel. A channel that omits that Mac reports `not listed`. Use `--host r2` to read the public catalog base without publishing credentials or `--host scratch:DIR` to compare saved `catalog-<channel>.signed.json` files offline.
+
+  The command verifies all three signatures before printing any rows. Each catalog must name the requested channel. Only an empty schema 4 catalog, like the one from `publish-channels empty-catalog`, may omit the channel name.
 
 ## Promotion (parked)
 

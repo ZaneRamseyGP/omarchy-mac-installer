@@ -1837,16 +1837,10 @@ class GitHubReleaseHost:
                       "rename it by hand to restore the channel")
 
 
-class R2CatalogHost:
-    """The catalog base (INSTALLER_CATALOG_BASE) on R2: catalog-<channel>.signed.json
-    under the base's path in the bucket, replaced in place by one PUT, as the
-    x86 side replaces its latest.json and omarchy.db. The publish job's
-    per-channel concurrency group keeps two publishes apart; a PUT that timed
-    out and lands after a newer one leaves an older sequence served, which the
-    next publish of the newer catalog repairs. The bucket's lock must not cover
-    these keys (only images, engines and apps are immutable)."""
+class R2CatalogReader:
+    """The public catalog URLs are readable without an R2 publishing endpoint."""
 
-    def __init__(self, endpoint: r2_s3.Endpoint, base: str):
+    def __init__(self, base: str):
         try:
             parsed = urllib.parse.urlsplit(base)
             _ = parsed.port
@@ -1854,19 +1848,8 @@ class R2CatalogHost:
             raise Refusal(f"invalid catalog base: {base}") from None
         if parsed.scheme != "https" or not parsed.hostname or parsed.query or not parsed.path.strip("/"):
             raise Refusal(f"invalid catalog base: {base}")
-        self.endpoint = endpoint
         self.base = base.rstrip("/")
         self.prefix = parsed.path.strip("/") + "/"
-
-    @classmethod
-    def from_environment(cls) -> "R2CatalogHost":
-        try:
-            endpoint = r2_s3.Endpoint.parse(os.environ.get("R2_BUCKET", "") or "omarchy-mac",
-                                            os.environ.get("R2_ENDPOINT", ""), os.environ.get("R2_ACCESS_KEY_ID", ""),
-                                            os.environ.get("R2_SECRET_ACCESS_KEY", ""))
-        except r2_s3.R2Error as error:
-            raise Refusal(str(error)) from None
-        return cls(endpoint, identity()["INSTALLER_CATALOG_BASE"])
 
     def describe(self, channel: str) -> str:
         return f"{self.base}/catalog-{channel}.signed.json"
@@ -1884,6 +1867,30 @@ class R2CatalogHost:
         if len(data) > MAXIMUM_CATALOG_BYTES * 2:
             raise Refusal("the published catalog envelope is oversized")
         return data
+
+
+class R2CatalogHost(R2CatalogReader):
+    """The catalog base (INSTALLER_CATALOG_BASE) on R2: catalog-<channel>.signed.json
+    under the base's path in the bucket, replaced in place by one PUT, as the
+    x86 side replaces its latest.json and omarchy.db. The publish job's
+    per-channel concurrency group keeps two publishes apart; a PUT that timed
+    out and lands after a newer one leaves an older sequence served, which the
+    next publish of the newer catalog repairs. The bucket's lock must not cover
+    these keys (only images, engines and apps are immutable)."""
+
+    def __init__(self, endpoint: r2_s3.Endpoint, base: str):
+        super().__init__(base)
+        self.endpoint = endpoint
+
+    @classmethod
+    def from_environment(cls) -> "R2CatalogHost":
+        try:
+            endpoint = r2_s3.Endpoint.parse(os.environ.get("R2_BUCKET", "") or "omarchy-mac",
+                                            os.environ.get("R2_ENDPOINT", ""), os.environ.get("R2_ACCESS_KEY_ID", ""),
+                                            os.environ.get("R2_SECRET_ACCESS_KEY", ""))
+        except r2_s3.R2Error as error:
+            raise Refusal(str(error)) from None
+        return cls(endpoint, identity()["INSTALLER_CATALOG_BASE"])
 
     def preflight(self, channel: str) -> None:
         pass
@@ -2117,9 +2124,11 @@ def read_source(host, source: str, trust_root: bytes, openssl: str) -> tuple[byt
 
 def channel_summary(channel: str, catalog: dict, board: str | None) -> str:
     """Report the signed pins even when they differ from this checkout's."""
-    if catalog.get("channel") != channel:
-        raise Refusal(f"the catalog is signed for {catalog.get('channel')!r}")
     models = catalog.get("models")
+    # publish-channels empty-catalog emits a channel-neutral schema 4 placeholder.
+    empty = catalog["schemaVersion"] == SCHEMA_VERSION and models == [] and "channel" not in catalog
+    if not empty and catalog.get("channel") != channel:
+        raise Refusal(f"the catalog is signed for {catalog.get('channel')!r}")
     errors = supported_models.model_errors(models)
     if errors:
         raise Refusal("; ".join(errors))
@@ -2143,7 +2152,10 @@ def channel_summary(channel: str, catalog: dict, board: str | None) -> str:
 def command_show_channels(arguments) -> None:
     if arguments.board is not None and not supported_models.DEVICE_IDENTIFIER.fullmatch(arguments.board):
         raise Refusal("--board needs an apple,<board> identifier")
-    host = catalog_host(arguments.host)
+    if arguments.host == "r2":
+        host = R2CatalogReader(identity()["INSTALLER_CATALOG_BASE"])
+    else:
+        host = catalog_host(arguments.host)
     trust_root = read_trust_root(arguments.trust_root)
     openssl = find_openssl()
     rows = []
@@ -2708,7 +2720,7 @@ def parse_arguments(argv: list[str]):
 
     show = commands.add_parser("show-channels", help="Compare the app and engine in each signed catalog")
     show.add_argument("--board", help="Show the image and payload digest for one Mac, e.g. apple,j316c")
-    show.add_argument("--host", default="github-release", help="github-release (default), r2 or scratch:DIR")
+    show.add_argument("--host", default="github-release", help="github-release (default), public r2 or scratch:DIR")
     show.add_argument("--trust-root", type=Path, default=DEFAULT_TRUST_ROOT)
 
     publish = commands.add_parser("publish")

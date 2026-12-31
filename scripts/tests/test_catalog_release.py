@@ -1373,6 +1373,9 @@ class ChannelReportTests(ReleaseTestCase):
 
     def envelope(self, channel: str, models: list[dict], schema: int = 4) -> Path:
         document = dict(self.catalog, channel=channel, schemaVersion=schema, models=models)
+        return self.write_envelope(channel, document)
+
+    def write_envelope(self, channel: str, document: dict) -> Path:
         path = self.write("catalog.json", document)
         signature = release.openssl_sign(OPENSSL, base64.b64decode(self.key), path)
         return self.write(f"catalog-{channel}.signed.json", {
@@ -1409,6 +1412,45 @@ class ChannelReportTests(ReleaseTestCase):
         result = self.show()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[-1], "stable no Mac release")
+
+    def test_the_empty_catalog_writer_omits_the_channel_only_on_schema_four(self) -> None:
+        path = self.directory / "empty.json"
+        subprocess.run([str(release.PUBLISH_CHANNELS), "empty-catalog", "--output", str(path)],
+                       check=True, capture_output=True)
+        empty = json.loads(path.read_text())
+        self.assertNotIn("channel", empty)
+        self.write_envelope("stable", empty)
+        for args, expected in (
+            ([], "stable no Mac release"),
+            (["--board", "apple,j316c"], "stable apple,j316c not listed"),
+        ):
+            result = self.show(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines()[-1], expected)
+        for change in ({"channel": "rc"}, {"channel": None}, {"schemaVersion": 5},
+                       {"schemaVersion": 5, "channel": "edge"}, {"models": [self.mac]}):
+            with self.subTest(change=change):
+                self.write_envelope("stable", dict(empty, **change))
+                result = self.show()
+                self.assert_refused(result, "catalog-stable: the catalog is signed for")
+                self.assertEqual(result.stdout, "")
+
+    def test_r2_compares_the_public_urls_without_publishing_credentials(self) -> None:
+        base = release.identity()["INSTALLER_CATALOG_BASE"]
+        urls = [f"{base}/catalog-{channel}.signed.json" for channel in release.CHANNELS]
+        opened = []
+
+        def read(url, timeout, headers):
+            opened.append((url, headers))
+            return io.BytesIO((self.directory / url.rsplit("/", 1)[-1]).read_bytes())
+
+        output = io.StringIO()
+        public = {key: value for key, value in self.environment.items() if not key.startswith("R2_")}
+        with unittest.mock.patch.dict(os.environ, public, clear=True), \
+                unittest.mock.patch.object(release, "open_url", read), contextlib.redirect_stdout(output):
+            self.assertEqual(release.main(["show-channels", "--host", "r2", "--trust-root", str(self.trust_root)]), 0)
+        self.assertEqual(opened, [(url, release.NO_CACHE) for url in urls])
+        self.assertEqual(output.getvalue(), self.show().stdout)
 
     def test_never_prints_a_partial_comparison(self) -> None:
         stable = self.directory / "catalog-stable.signed.json"
