@@ -583,7 +583,7 @@ class IdentifyImageTest(unittest.TestCase):
 
     def records(self, lane="edge", **options):
         inputs = dict(CHANNEL_INPUTS, omarchy_channel=lane, channel_set=f"omarchy-{lane}-{CHANNEL_DB[:12]}",
-                      recovery_app_manifest_sha256=self.recovery_digest)
+                      resolved_at="2026-09-25T02:00:00Z", recovery_app_manifest_sha256=self.recovery_digest)
         if lane != "edge":
             inputs.update(release_tag="v4.5.0", mac_revision="2")
         name = NAME.replace("-edge-", f"-{lane}-")
@@ -612,6 +612,15 @@ class IdentifyImageTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout,
                                  f"image={image}\npayload={NAME.replace('edge', lane)}\npayloadDigest=sha256:{digest}\n")
+
+    def test_identify_uses_the_input_date_when_the_build_finishes_the_next_day(self):
+        self.records()
+        for path in (self.target, self.out / "IMAGE", self.out / "PROVENANCE"):
+            path.write_text(path.read_text().replace(BUILT, "2026-09-26T00:01:02Z"))
+        result = self.identify(self.out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"payload={NAME}\n", result.stdout)
+        self.assertIn("image=omarchy-mac-edge-2026.09.25-", result.stdout)
 
     def test_identify_requires_one_match_on_both_fields(self):
         digest = self.records()
@@ -645,6 +654,10 @@ class IdentifyImageTest(unittest.TestCase):
             (self.out / "PROVENANCE", BUILT, "2026-09-25T03:04:06Z"),
             (self.out / "PROVENANCE", "lane=edge", "lane=stable"),
             (self.out / "PROVENANCE", NAME, NAME.replace("-edge-", "-edge-lab-")),
+            (self.out / "PROVENANCE", NAME, NAME.replace("2026.09.25", "2026.09.26")),
+            (self.out / "PROVENANCE", "input.resolved_at=", "input.unrelated="),
+            (self.out / "PROVENANCE", "input.resolved_at=", "input.resolved_at=2026-09-25T02:00:00Z\ninput.resolved_at="),
+            (self.out / "PROVENANCE", "2026-09-25T02:00:00Z", "2026-09-25T25:00:00Z"),
             (self.out / "PROVENANCE", digest, digest[:12]),
             (self.out / "PROVENANCE", "payload=", "payload=bad\npayload="),
         ):

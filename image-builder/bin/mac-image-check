@@ -1158,6 +1158,9 @@ def identify_image(manifest: Path, directories: list[Path]) -> str:
     payload, _, digest = parts
     match = PAYLOAD_NAME.fullmatch(payload)
     require(match is not None and match.groups() == (lane, None), f"PROVENANCE does not name a public {lane} payload")
+    resolved_at = once(provenance, "input.resolved_at", "PROVENANCE")
+    require(build_time(resolved_at) and payload_date(Path(payload)) == resolved_at[:10].replace("-", "."),
+            "PROVENANCE payload date does not match input.resolved_at")
     name = recorded_image_name(lane, image, Path(payload), digest)
     return f"image={name}\npayload={payload}\npayloadDigest=sha256:{digest}"
 

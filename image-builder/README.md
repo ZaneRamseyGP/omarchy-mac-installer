@@ -166,7 +166,7 @@ To identify the public image a Mac booted, save each possible release's `IMAGE` 
 image-builder/bin/mac-image-check identify /var/lib/omarchy/image/target.booted releases/*/
 ```
 
-The command prints `image=`, `payload=` and the catalog's `payloadDigest=sha256:…` from the matching records. It reads each `IMAGE` and requires exactly one match on the full package set digest and UTC build time. It then checks the match against the target and the accompanying `PROVENANCE`. A target without a build identity cannot identify a release. The lookup works offline without the payload zip. Use `descriptor` and `provenance` on a complete build directory to check the bytes.
+The command prints `image=`, `payload=` and the catalog's `payloadDigest=sha256:…` from the matching records. It reads each `IMAGE` and requires exactly one match on the full package set digest and UTC build time. It then checks the match against the target and the accompanying `PROVENANCE`. The zip date must match the day the inputs were resolved, even if the build finished on a later day. A target without a build identity cannot identify a release. The lookup works offline without the payload zip. Use `descriptor` and `provenance` on a complete build directory to check the bytes.
 
 ## Reproducibility
 
