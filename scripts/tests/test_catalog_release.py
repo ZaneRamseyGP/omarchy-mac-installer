@@ -1360,6 +1360,80 @@ class WithdrawalTests(unittest.TestCase):
 
 
 @unittest.skipIf(OPENSSL is None, "OpenSSL 3 is required")
+class ChannelReportTests(ReleaseTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.catalog = json.loads(self.built_catalog().read_text())
+        models = {model["deviceIdentifier"]: model for model in self.catalog["models"]}
+        self.mac = models["apple,j316c"]
+        self.other = models["apple,j274"]
+        self.envelope("edge", [self.mac, self.other], schema=5)
+        self.envelope("rc", [self.other])
+        self.envelope("stable", [dict(self.mac, engineVersion="v0.9.2-omarchy.27")])
+
+    def envelope(self, channel: str, models: list[dict], schema: int = 4) -> Path:
+        document = dict(self.catalog, channel=channel, schemaVersion=schema, models=models)
+        path = self.write("catalog.json", document)
+        signature = release.openssl_sign(OPENSSL, base64.b64decode(self.key), path)
+        return self.write(f"catalog-{channel}.signed.json", {
+            "schema_version": 1,
+            "catalog": base64.b64encode(path.read_bytes()).decode(),
+            "signature": base64.b64encode(signature).decode(),
+        })
+
+    def show(self, *args: str) -> subprocess.CompletedProcess:
+        return self.run_tool("show-channels", "--host", f"scratch:{self.directory}",
+                             "--trust-root", str(self.trust_root), *args)
+
+    def test_reports_the_signed_versions_and_the_image_offered_to_one_mac(self) -> None:
+        result = self.show()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "edge app 2.5.0 engine v0.9.2-omarchy.28",
+            "rc app 2.5.0 engine v0.9.2-omarchy.28",
+            "stable app 2.5.0 engine v0.9.2-omarchy.27",
+        ])
+        board = self.show("--board", "apple,j316c")
+        self.assertEqual(board.returncode, 0, board.stderr)
+        payload = f"image {IMAGE} payload sha256:{sha(PAYLOAD)}"
+        self.assertEqual(board.stdout.splitlines(), [
+            f"edge apple,j316c app 2.5.0 engine v0.9.2-omarchy.28 {payload}",
+            "rc apple,j316c not listed",
+            f"stable apple,j316c app 2.5.0 engine v0.9.2-omarchy.27 {payload}",
+        ])
+        self.assertEqual(self.calls.read_text(), "")
+        self.assert_refused(self.show("--board", "M1 Max"), "apple,<board>")
+
+    def test_an_empty_signed_channel_is_distinct_from_a_missing_catalog(self) -> None:
+        self.envelope("stable", [])
+        result = self.show()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1], "stable no Mac release")
+
+    def test_never_prints_a_partial_comparison(self) -> None:
+        stable = self.directory / "catalog-stable.signed.json"
+        stable.unlink()
+        self.assert_refused(self.show(), "no stable catalog")
+        stable.write_bytes((self.directory / "catalog-rc.signed.json").read_bytes())
+        self.assert_refused(self.show(), "signed for 'rc'")
+        broken = dict(json.loads(stable.read_text()), signature=base64.b64encode(bytes(64)).decode())
+        self.write(stable.name, broken)
+        result = self.show()
+        self.assert_refused(result, "signature does not verify")
+        self.assertEqual(result.stdout, "")
+        for models, reason in (
+            ([self.mac, self.mac], "listed twice"),
+            ([dict(self.mac, payloadDigest="bad")], "payloadDigest"),
+            ([self.mac, dict(self.other, payloadDigest="sha256:" + "a" * 64)], "one payload digest"),
+            ([dict(self.mac, engineVersion=None)], "engineVersion"),
+        ):
+            self.envelope("stable", models)
+            result = self.show("--board", "apple,j316c")
+            self.assert_refused(result, reason)
+            self.assertEqual(result.stdout, "")
+
+
+@unittest.skipIf(OPENSSL is None, "OpenSSL 3 is required")
 class PromotionTests(ReleaseTestCase):
     """Promotion re-signs a published catalog's pins for rc or stable."""
 

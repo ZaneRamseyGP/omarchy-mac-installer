@@ -17,6 +17,8 @@ as its own job, so the job that holds the catalog key does nothing but sign:
                   variable or file, wrap it in the channel envelope and verify
                   the result against the trust root
   verify-envelope verify a signed envelope against the trust root
+  show-channels   compare the app and engine versions in all three signed
+                  catalogs, optionally showing the image offered to one Mac
   verify          `verify PUBLIC_KEY CATALOG SIGNATURE`, the portable form of
                   `catalog-signing.swift verify`
   promote         build an rc or stable catalog from a published (or named)
@@ -2104,13 +2106,54 @@ def read_source(host, source: str, trust_root: bytes, openssl: str) -> tuple[byt
     the catalog, refusing anything the trust root did not sign."""
     data = host.fetch(source)
     if data is None:
-        raise Refusal(f"no {source} catalog is published at {host.describe(source)}; nothing to promote")
+        raise Refusal(f"no {source} catalog is published at {host.describe(source)}")
     try:
         document = verify_envelope(data, trust_root, openssl)
     except Refusal as error:
         raise Refusal(f"the {source} catalog at {host.describe(source)} is refused: {error}") from None
     catalog, _ = decode_envelope(data)
     return data, catalog, document
+
+
+def channel_summary(channel: str, catalog: dict, board: str | None) -> str:
+    """Report the signed pins even when they differ from this checkout's."""
+    if catalog.get("channel") != channel:
+        raise Refusal(f"the catalog is signed for {catalog.get('channel')!r}")
+    models = catalog.get("models")
+    errors = supported_models.model_errors(models)
+    if errors:
+        raise Refusal("; ".join(errors))
+    if not models:
+        return f"{channel} {board} not listed" if board else f"{channel} no Mac release"
+    check_catalog_models(models, context=channel,
+                         allow_minimum_installer_version=catalog["schemaVersion"] >= SCHEMA_5)
+    catalog_engine_digest(catalog)
+    payload = catalog_payload_digest(catalog)
+    latest = check_installer(catalog.get("installer"))["latestVersion"]
+    if board is None:
+        engines = sorted({model["engineVersion"] for model in models})
+        return f"{channel} app {latest} engine {','.join(engines)}"
+    for model in models:
+        if model["deviceIdentifier"] == board:
+            return (f"{channel} {board} app {latest} engine {model['engineVersion']} "
+                    f"image {model['evidenceRevision']} payload sha256:{payload}")
+    return f"{channel} {board} not listed"
+
+
+def command_show_channels(arguments) -> None:
+    if arguments.board is not None and not supported_models.DEVICE_IDENTIFIER.fullmatch(arguments.board):
+        raise Refusal("--board needs an apple,<board> identifier")
+    host = catalog_host(arguments.host)
+    trust_root = read_trust_root(arguments.trust_root)
+    openssl = find_openssl()
+    rows = []
+    for channel in CHANNELS:
+        try:
+            _, _, catalog = read_source(host, channel, trust_root, openssl)
+            rows.append(channel_summary(channel, catalog, arguments.board))
+        except (Refusal, OSError, http.client.HTTPException) as error:
+            raise Refusal(f"catalog-{channel}: {error}") from None
+    print("\n".join(rows))
 
 
 def command_promote(arguments) -> None:
@@ -2663,6 +2706,11 @@ def parse_arguments(argv: list[str]):
     verify.add_argument("--trust-root", type=Path, default=DEFAULT_TRUST_ROOT)
     verify.add_argument("--expect-sha256")
 
+    show = commands.add_parser("show-channels", help="Compare the app and engine in each signed catalog")
+    show.add_argument("--board", help="Show the image and payload digest for one Mac, e.g. apple,j316c")
+    show.add_argument("--host", default="github-release", help="github-release (default), r2 or scratch:DIR")
+    show.add_argument("--trust-root", type=Path, default=DEFAULT_TRUST_ROOT)
+
     publish = commands.add_parser("publish")
     publish.add_argument("--channel", required=True)
     publish.add_argument("--envelope", type=Path, required=True)
@@ -2690,6 +2738,7 @@ def main(argv: list[str]) -> int:
         "sign": command_sign,
         "verify": command_verify,
         "verify-envelope": command_verify_envelope,
+        "show-channels": command_show_channels,
         "publish": command_publish,
         "tombstone": command_tombstone,
         "public-key": command_public_key,

@@ -114,14 +114,13 @@ Each catalog pins its own engine, so an engine in `Engine/source-lock.json` or i
 
 - [ ] Every engine pin bump in `Engine/source-lock.json` ([Engine versions](engine-versions.md)) re-signs every channel, edge, rc and stable, each with `mac-catalog.yml` and that channel's own image.
 - [ ] A lane that stays on the older engine is recorded in the pull request that bumps the pin: which lane, which engine it keeps, and why.
-- [ ] App release notes claim an engine fix only for the channels whose catalogs already serve that engine. Check what each channel serves:
+- [ ] App release notes claim an engine fix only for the channels whose catalogs already serve that engine. Compare the app and engine versions in the signed GitHub catalogs before writing the notes.
 
   ```bash
-  for c in edge rc stable; do
-    curl -fsSL "https://github.com/omacom/omarchy-mac-installer/releases/download/catalog-$c/catalog-$c.signed.json" |
-      jq -r --arg c "$c" '.catalog | @base64d | fromjson | "\($c) app \(.installer.latestVersion) engine \([.models[].engineVersion] | unique | join(","))"'
-  done
+  python3 scripts/catalog_release.py show-channels
   ```
+
+  Add `--board apple,j316c` for the 16-inch M1 Max MacBook Pro's image name and payload digest on each channel. A channel that omits that Mac reports `not listed`. To compare saved `catalog-<channel>.signed.json` files offline, add `--host scratch:DIR`. The command verifies all three signatures and channel names before printing any rows.
 
 ## Promotion (parked)
 
