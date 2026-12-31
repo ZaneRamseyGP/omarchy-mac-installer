@@ -2122,18 +2122,43 @@ def read_source(host, source: str, trust_root: bytes, openssl: str) -> tuple[byt
     return data, catalog, document
 
 
+def check_empty_catalog(catalog: dict, channel: str, context: str = "the empty catalog") -> None:
+    """An invalid empty catalog must never mean that a channel has no release yet."""
+    if not _is_supported_schema(catalog.get("schemaVersion")):
+        raise Refusal(f"{context} has missing or unsupported schemaVersion")
+    if not _is_uint64_positive(catalog.get("sequence")):
+        raise Refusal(f"{context} has missing or invalid sequence")
+
+    def timestamp(field: str) -> datetime.datetime:
+        value = catalog.get(field)
+        if not isinstance(value, str) or not ISO_UTC_TIMESTAMP.fullmatch(value):
+            raise Refusal(f"{context} has missing or invalid {field}: {value!r}")
+        try:
+            return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            raise Refusal(f"{context} has invalid {field}: {value!r}") from None
+
+    issued_at = timestamp("issuedAt")
+    if catalog.get("expiresAt") is not None and timestamp("expiresAt") <= issued_at:
+        raise Refusal(f"{context} has expiresAt ({catalog['expiresAt']!r}) not after issuedAt ({catalog['issuedAt']!r})")
+    errors = supported_models.catalog_errors(catalog, channel)
+    if errors:
+        raise Refusal(f"{context} is invalid: {'; '.join(errors)}")
+
+
 def channel_summary(channel: str, catalog: dict, board: str | None) -> str:
     """Report the signed pins even when they differ from this checkout's."""
+    _check_source_channel(catalog, channel)
+    if "channel" in catalog and catalog["channel"] is None:
+        raise Refusal("the catalog declares a null channel")
+    label = channel if "channel" in catalog else f"{channel} [no signed channel]"
     models = catalog.get("models")
-    # publish-channels empty-catalog emits a channel-neutral schema 4 placeholder.
-    empty = catalog["schemaVersion"] == SCHEMA_VERSION and models == [] and "channel" not in catalog
-    if not empty and catalog.get("channel") != channel:
-        raise Refusal(f"the catalog is signed for {catalog.get('channel')!r}")
     errors = supported_models.model_errors(models)
     if errors:
         raise Refusal("; ".join(errors))
     if not models:
-        return f"{channel} {board} not listed" if board else f"{channel} no Mac release"
+        check_empty_catalog(catalog, channel)
+        return f"{label} {board} not listed" if board else f"{label} no Mac release"
     check_catalog_models(models, context=channel,
                          allow_minimum_installer_version=catalog["schemaVersion"] >= SCHEMA_5)
     catalog_engine_digest(catalog)
@@ -2141,12 +2166,12 @@ def channel_summary(channel: str, catalog: dict, board: str | None) -> str:
     latest = check_installer(catalog.get("installer"))["latestVersion"]
     if board is None:
         engines = sorted({model["engineVersion"] for model in models})
-        return f"{channel} app {latest} engine {','.join(engines)}"
+        return f"{label} app {latest} engine {','.join(engines)}"
     for model in models:
         if model["deviceIdentifier"] == board:
-            return (f"{channel} {board} app {latest} engine {model['engineVersion']} "
+            return (f"{label} {board} app {latest} engine {model['engineVersion']} "
                     f"image {model['evidenceRevision']} payload sha256:{payload}")
-    return f"{channel} {board} not listed"
+    return f"{label} {board} not listed"
 
 
 def command_show_channels(arguments) -> None:

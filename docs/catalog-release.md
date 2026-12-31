@@ -122,7 +122,7 @@ Each catalog pins its own engine, so an engine in `Engine/source-lock.json` or i
 
   Add `--board apple,j316c` for the 16-inch M1 Max MacBook Pro's image name and payload digest on each channel. A channel that omits that Mac reports `not listed`. Use `--host r2` to read the public catalog base without publishing credentials or `--host scratch:DIR` to compare saved `catalog-<channel>.signed.json` files offline.
 
-  The command verifies all three signatures before printing any rows. Each catalog must name the requested channel. Only an empty schema 4 catalog, like the one from `publish-channels empty-catalog`, may omit the channel name.
+  The command verifies all three signatures before printing any rows. A schema 4 catalog may omit its channel. The report marks those rows `[no signed channel]` because only the download location identifies the channel. Schema 5 requires a channel name. A null or mismatched channel always stops the report. An empty catalog must have a valid issue time and any expiry must be later.
 
 ## Promotion (parked)
 

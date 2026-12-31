@@ -1413,7 +1413,7 @@ class ChannelReportTests(ReleaseTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[-1], "stable no Mac release")
 
-    def test_the_empty_catalog_writer_omits_the_channel_only_on_schema_four(self) -> None:
+    def test_the_empty_catalog_writer_omits_the_channel_name(self) -> None:
         path = self.directory / "empty.json"
         subprocess.run([str(release.PUBLISH_CHANNELS), "empty-catalog", "--output", str(path)],
                        check=True, capture_output=True)
@@ -1421,18 +1421,52 @@ class ChannelReportTests(ReleaseTestCase):
         self.assertNotIn("channel", empty)
         self.write_envelope("stable", empty)
         for args, expected in (
-            ([], "stable no Mac release"),
-            (["--board", "apple,j316c"], "stable apple,j316c not listed"),
+            ([], "stable [no signed channel] no Mac release"),
+            (["--board", "apple,j316c"], "stable [no signed channel] apple,j316c not listed"),
         ):
             result = self.show(*args)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines()[-1], expected)
-        for change in ({"channel": "rc"}, {"channel": None}, {"schemaVersion": 5},
-                       {"schemaVersion": 5, "channel": "edge"}, {"models": [self.mac]}):
-            with self.subTest(change=change):
-                self.write_envelope("stable", dict(empty, **change))
+
+    def test_a_populated_schema_four_catalog_can_also_omit_its_channel(self) -> None:
+        legacy = dict(self.catalog, models=[self.mac])
+        del legacy["channel"]
+        self.write_envelope("stable", legacy)
+        for args, prefix in (
+            ([], "stable [no signed channel] app 2.5.0 engine"),
+            (["--board", "apple,j316c"], "stable [no signed channel] apple,j316c app 2.5.0 engine"),
+        ):
+            result = self.show(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout.splitlines()[-1].startswith(prefix), result.stdout)
+
+    def test_a_wrong_or_null_channel_and_a_missing_schema_five_channel_are_refused(self) -> None:
+        for models in ([], [self.mac]):
+            catalog = dict(self.catalog, models=models)
+            del catalog["channel"]
+            for change in ({"channel": "rc"}, {"channel": None}, {"schemaVersion": 5},
+                           {"schemaVersion": 5, "channel": "edge"}):
+                with self.subTest(empty=not models, change=change):
+                    self.write_envelope("stable", dict(catalog, **change))
+                    result = self.show()
+                    self.assert_refused(result, "catalog-stable")
+                    self.assertEqual(result.stdout, "")
+
+    def test_a_malformed_empty_catalog_never_looks_like_an_unreleased_channel(self) -> None:
+        empty = dict(self.catalog, channel="stable", models=[], issuedAt=NOW, expiresAt=LATER)
+        self.write_envelope("stable", empty)
+        self.assertEqual(self.show().returncode, 0)
+        for field, value in (("issuedAt", None), ("issuedAt", "2026-02-30T00:00:00Z"),
+                             ("expiresAt", "bad"), ("expiresAt", NOW), ("expiresAt", "2026-01-01T00:00:00Z")):
+            with self.subTest(field=field, value=value):
+                changed = dict(empty)
+                if value is None:
+                    del changed[field]
+                else:
+                    changed[field] = value
+                self.write_envelope("stable", changed)
                 result = self.show()
-                self.assert_refused(result, "catalog-stable: the catalog is signed for")
+                self.assert_refused(result, field)
                 self.assertEqual(result.stdout, "")
 
     def test_r2_compares_the_public_urls_without_publishing_credentials(self) -> None:
